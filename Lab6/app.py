@@ -26,6 +26,9 @@ GEMINI_MODEL = os.getenv(
     "GEMINI_MODEL",
     "gemini-3.8-flash",
 )
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "gemini").lower()
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 
 if not GEMINI_API_KEY:
     raise RuntimeError(
@@ -91,6 +94,31 @@ def ask_gemini(
 
     return reply, interaction.id
 
+
+def ask_groq(message, history):
+    from groq import Groq
+
+    if not GROQ_API_KEY:
+        raise RuntimeError("找不到 GROQ_API_KEY，請在 .env 中設定。")
+
+    client = Groq(api_key=GROQ_API_KEY)
+
+    # 組裝多輪對話歷史
+    messages = [
+        {"role": "system", "content": "請使用繁體中文回答所有問題。"}
+    ]
+    # 保留最近的歷史對話（防止 cookie 過大）
+    for h in history[-6:]:
+        messages.append(h)
+    messages.append({"role": "user", "content": message})
+
+    chat_completion = client.chat.completions.create(
+        messages=messages,
+        model=GROQ_MODEL,
+    )
+
+    reply = chat_completion.choices[0].message.content or ""
+    return reply.strip()
 
 # =========================
 # Login Required
@@ -176,10 +204,11 @@ def login():
 @app.get("/chat")
 @login_required
 def chat_room():
-
+    provider_name = "Qwen" if LLM_PROVIDER == "groq" else "Gemini"
     return render_template(
         "chat.html",
         username=session["user"],
+        provider=provider_name,
     )
 
 
@@ -190,62 +219,40 @@ def chat_room():
 @app.post("/api/chat")
 @login_required
 def api_chat():
-
-    data = (
-        request.get_json(
-            silent=True
-        )
-        or {}
-    )
-
-    message = str(
-        data.get("message", "")
-    ).strip()
+    data = request.get_json(silent=True) or {}
+    message = str(data.get("message", "")).strip()
 
     if not message:
-        return jsonify({
-            "error": "訊息不可為空"
-        }), 400
+        return jsonify({"error": "訊息不可為空"}), 400
 
     if len(message) > 2000:
-        return jsonify({
-            "error": "訊息過長"
-        }), 400
+        return jsonify({"error": "訊息過長"}), 400
 
     try:
-
-        previous_id = session.get(
-            "gemini_interaction_id"
-        )
-
-        reply, interaction_id = (
-            ask_gemini(
-                message,
-                previous_id,
-            )
-        )
-
-        # 保存本次 interaction ID
-        # 下一輪即可延續對話
-        session[
-            "gemini_interaction_id"
-        ] = interaction_id
-
-        return jsonify({
-            "reply": reply
-        })
+        if LLM_PROVIDER == "groq":
+            history = session.get("chat_history", [])
+            reply = ask_groq(message, history)
+            # 儲存對話歷史
+            history.append({"role": "user", "content": message})
+            history.append({"role": "assistant", "content": reply})
+            session["chat_history"] = history
+            return jsonify({
+                "reply": reply,
+                "model_name": f"Groq ({GROQ_MODEL})"
+            })
+        else:
+            previous_id = session.get("gemini_interaction_id")
+            reply, interaction_id = ask_gemini(message, previous_id)
+            session["gemini_interaction_id"] = interaction_id
+            return jsonify({
+                "reply": reply,
+                "model_name": "Gemini"
+            })
 
     except Exception as error:
-
-        print(
-            "[Gemini API Error]",
-            error,
-        )
-
+        print("[API Error]", error)
         return jsonify({
-            "error":
-            "Gemini API 呼叫失敗，"
-            "請檢查 API Key、網路或模型設定。"
+            "error": f"API 呼叫失敗：{error}"
         }), 502
 
 
@@ -256,14 +263,12 @@ def api_chat():
 @app.post("/api/reset")
 @login_required
 def reset_chat():
-
-    session.pop(
-        "gemini_interaction_id",
-        None,
-    )
-
+    session.pop("gemini_interaction_id", None)
+    session.pop("chat_history", None)
+    provider_name = "Qwen" if LLM_PROVIDER == "groq" else "Gemini"
     return jsonify({
-        "ok": True
+        "ok": True,
+        "provider": provider_name
     })
 
 

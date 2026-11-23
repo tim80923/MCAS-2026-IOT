@@ -98,11 +98,8 @@ form.addEventListener(
                 );
             }
 
-            addMessage(
-                "Gemini："
-                + data.reply,
-                "ai"
-            );
+            const sender = data.model_name || "AI";
+            addMessage(sender + "：" + data.reply, "ai");
 
         }
 
@@ -131,21 +128,15 @@ form.addEventListener(
 resetButton.addEventListener(
     "click",
     async () => {
-
-        const response =
-            await fetch(
-                "/api/reset",
-                {
-                    method: "POST"
-                }
-            );
-
+        const response = await fetch("/api/reset", {
+            method: "POST"
+        });
         if (response.ok) {
-
+            const data = await response.json();
+            const provider = data.provider || "AI";
             messages.innerHTML = "";
-
             addMessage(
-                "Gemini：已開始新的對話。",
+                provider + "：已開始新的對話。",
                 "ai"
             );
         }
